@@ -11,7 +11,7 @@ description: Master job-search skill (merges cold-outreach and career-ops). Trac
 cold-outreach/   Track A: PIPELINE.md (workflow + hard rules), references/, scripts/, assets/, hud/
 career-ops/      Track B: career-ops 1.39.0, vendored upstream (MIT). Never edit; see UPSTREAM.md
 core/            exact extracts of career-ops' router and AGENTS.md: read these instead of the originals
-jh.py            status · people · taken · paths · yc-pool · board · entry-level · check · claim/release/claims · push-sends · where · build · verify · cost
+jh.py            status · people · taken · paths · yc-pool · board · route · entry-level · check · claim/release/claims · push-sends · where · build · verify · cost
 LESSONS.md       what real runs taught, one line each (not loaded at runtime)
 ```
 

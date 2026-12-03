@@ -18,6 +18,10 @@
   board <domain|url> ...    find the job board a company really uses (Lever, Greenhouse, Ashby, Keka, Zoho,
                             Darwinbox, TurboHire, Workable, ...) as portals.yml entries; career-ops'
                             `discover` doesn't probe Keka/Zoho/Darwinbox/TurboHire
+  route <ats:slug|domain> [--role RX] [--loc RX]
+                            before cold-mailing a company: does it have a live in-scope posting on its
+                            ATS (Ashby/Lever/Greenhouse)? APPLY-THEN-EMAIL = candidate applies first, then
+                            mails city-local engineers citing the application; EMAIL = speculative mail
   paths [--out FILE]        re-score every researched company against every outreach combination:
                             role {LIVE, SPECULATIVE} x contact {EMAIL, LINKEDIN, FIND}; skips anyone contacted
   yc-pool [--region India] [--min-staff 8] [--max-staff 400] [--out FILE] [--refresh]
@@ -596,6 +600,88 @@ def cmd_board(argv):
     return 0
 
 
+# ---------- route: apply on the ATS first, or cold email? ----------
+
+ATS_API = {
+    "ashby": "https://api.ashbyhq.com/posting-api/job-board/{slug}?includeCompensation=true",
+    "lever": "https://api.lever.co/v0/postings/{slug}?mode=json",
+    "greenhouse": "https://boards-api.greenhouse.io/v1/boards/{slug}/jobs",
+}
+ROUTE_ROLE = r"(?i)\b(software|sde|swe|backend|engineer|developer|forward deployed|fde|ai|ml|intern)\b"
+ROUTE_LOC = r"(?i)bengaluru|bangalore|india|remote"
+ROUTE_SENIOR = r"(?i)\b(senior|staff|principal|lead|manager|head|director|iii|sr)\b"
+
+
+def ats_jobs(kind, data):
+    """Normalise a public ATS board API response to [(title, location, comp, url)]."""
+    if kind == "ashby":
+        return [(j.get("title", ""), j.get("location", ""),
+                 (j.get("compensation") or {}).get("compensationTierSummary") or "", j.get("jobUrl", ""))
+                for j in (data or {}).get("jobs", [])]
+    if kind == "lever":
+        return [(j.get("text", ""), (j.get("categories") or {}).get("location", ""), "", j.get("hostedUrl", ""))
+                for j in (data if isinstance(data, list) else [])]
+    if kind == "greenhouse":
+        return [(j.get("title", ""), (j.get("location") or {}).get("name", ""), "", j.get("absolute_url", ""))
+                for j in (data or {}).get("jobs", [])]
+    return []
+
+
+def route_verdict(jobs, role_rx=ROUTE_ROLE, loc_rx=ROUTE_LOC):
+    """Entry-level engineering postings in the target city -> the team hires from its ATS queue."""
+    hits = [j for j in jobs if re.search(role_rx, j[0]) and re.search(loc_rx, j[1] or "")
+            and not re.search(ROUTE_SENIOR, j[0])]
+    return ("APPLY-THEN-EMAIL" if hits else "EMAIL"), hits
+
+
+def cmd_route(argv):
+    """jh route <ashby:slug|lever:slug|greenhouse:slug|domain> ... [--role RX] [--loc RX]"""
+    role_rx, loc_rx, targets, i = ROUTE_ROLE, ROUTE_LOC, [], 0
+    while i < len(argv):
+        if argv[i] in ("--role", "--loc") and i + 1 < len(argv):
+            role_rx, loc_rx = (argv[i + 1], loc_rx) if argv[i] == "--role" else (role_rx, argv[i + 1])
+            i += 2
+            continue
+        targets.append(argv[i]); i += 1
+    if not targets:
+        sys.exit("usage: jh.py route <ashby:slug|lever:slug|greenhouse:slug|domain> ... [--role RX] [--loc RX]")
+    rc = 0
+    for t in targets:
+        boards = []
+        if ":" in t and t.split(":")[0] in ATS_API:
+            boards = [tuple(t.split(":", 1))]
+        else:  # a domain: find its board the way `jh board` does
+            base = t if t.startswith("http") else f"https://{t.strip('/')}"
+            for u in (base, base + "/careers", base + "/jobs"):
+                for name, rx in ATS_PATTERNS:
+                    if name in ATS_API:
+                        for m in re.findall(rx, fetch(u)):
+                            slug = m.rstrip("/.").split("/")[-1]
+                            if (name, slug) not in boards:
+                                boards.append((name, slug))
+        if not boards:
+            print(f"UNKNOWN  {t}: no Ashby/Lever/Greenhouse board found; check the careers page by hand")
+            rc = 2
+            continue
+        for kind, slug in boards:
+            try:
+                data = json.loads(fetch(ATS_API[kind].format(slug=slug)) or "null")
+            except ValueError:
+                data = None
+            jobs = ats_jobs(kind, data)
+            verdict, hits = route_verdict(jobs, role_rx, loc_rx)
+            print(f"{verdict}  {slug} ({kind}): {len(jobs)} live posting(s), {len(hits)} in scope")
+            for title, loc, comp, url in hits:
+                print(f"  {title} | {loc} | {comp or 'pay not shown'} | {url}")
+            if hits:
+                print("  route: 1) the candidate submits the ATS application (the team screens from that queue; a cold\n"
+                      "         mail titled 'Application for ...' to a founder gets parked as 'apply on the portal');\n"
+                      "         2) then mail 2-3 engineers / EMs in the posting's city, not founders or execs in another\n"
+                      "         timezone: subject 'Applied: <title> | <Name>', first line cites the application date;\n"
+                      "         3) FU1 after 5 working days in the same thread")
+    return rc
+
+
 # ---------- people: several campaigns on one machine ----------
 
 def workspaces():
@@ -1056,6 +1142,21 @@ def cmd_verify():
              all(is_generic(a) for a in roles) and not any(is_generic(a) for a in people)
              and rc15 != 0 and "role inbox" in o15 and rc16 == 0 and "ankur@clarisights.com" in o16,
              f"roles={[a for a in roles if not is_generic(a)]} people={[a for a in people if is_generic(a)]} | {o15[:150]} | rc16={rc16}")
+        # route: live entry-level posting in the city -> apply first; senior/foreign/non-eng -> cold email
+        ash = {"jobs": [
+            {"title": "Software Engineer I (Bangalore, India)", "location": "Bengaluru",
+             "compensation": {"compensationTierSummary": "₹15L – ₹30L"}, "jobUrl": "u1"},
+            {"title": "Software Engineer III (Bangalore, India)", "location": "Bengaluru", "jobUrl": "u2"},
+            {"title": "Engineering Manager (AI)", "location": "Bengaluru", "jobUrl": "u3"},
+            {"title": "Forward Deployed Engineer", "location": "San Jose", "jobUrl": "u4"},
+            {"title": "HR Manager - Bangalore", "location": "Bengaluru", "jobUrl": "u5"}]}
+        v1, h1 = route_verdict(ats_jobs("ashby", ash))
+        v2, h2 = route_verdict(ats_jobs("greenhouse", {"jobs": [{"title": "Staff Engineer", "location": {"name": "Bengaluru"}}]}))
+        v3, h3 = route_verdict(ats_jobs("lever", [{"text": "SDE Intern", "categories": {"location": "Bangalore"}, "hostedUrl": "l"}]))
+        step("route: entry-level city posting -> APPLY-THEN-EMAIL; senior/other city/non-eng -> EMAIL",
+             v1 == "APPLY-THEN-EMAIL" and [h[3] for h in h1] == ["u1"] and h1[0][2] == "₹15L – ₹30L"
+             and v2 == "EMAIL" and not h2 and v3 == "APPLY-THEN-EMAIL" and ats_jobs("lever", None) == [],
+             f"{v1} {h1} | {v2} | {v3}")
         # race: 4 Track A + 4 Track B workers claim one company at the same instant
         procs = [subprocess.Popen(base + ["claim", "Racecorp", "--track", tr, "--by", f"w{i}"], env=env,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -1089,7 +1190,7 @@ def main():
              "claim": lambda: cmd_claim(ws, dr, rest), "release": lambda: cmd_release(ws, rest), "claims": lambda: cmd_claims(ws),
              "verify": cmd_verify, "cost": cmd_cost, "people": cmd_people,
              "taken": lambda: cmd_taken(ws, dr, rest), "entry-level": lambda: cmd_entry_level(ws, dr, rest),
-             "board": lambda: cmd_board(rest), "paths": lambda: cmd_paths(ws, dr, rest),
+             "board": lambda: cmd_board(rest), "route": lambda: cmd_route(rest), "paths": lambda: cmd_paths(ws, dr, rest),
              "yc-pool": lambda: cmd_yc_pool(ws, dr, rest)}
     if cmd not in table:
         sys.exit(f"unknown command {cmd!r}\n{__doc__}")
