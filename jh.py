@@ -629,8 +629,8 @@ def ats_jobs(kind, data):
 
 def route_verdict(jobs, role_rx=ROUTE_ROLE, loc_rx=ROUTE_LOC):
     """Entry-level engineering postings in the target city -> the team hires from its ATS queue."""
-    hits = [j for j in jobs if re.search(role_rx, j[0]) and re.search(loc_rx, j[1] or "")
-            and not re.search(ROUTE_SENIOR, j[0])]
+    hits = [j for j in jobs if re.search(role_rx, j[0], re.I) and re.search(loc_rx, j[1] or "", re.I)
+            and not re.search(ROUTE_SENIOR, j[0], re.I)]
     return ("APPLY-THEN-EMAIL" if hits else "EMAIL"), hits
 
 
@@ -1152,7 +1152,8 @@ def cmd_verify():
             {"title": "HR Manager - Bangalore", "location": "Bengaluru", "jobUrl": "u5"}]}
         v1, h1 = route_verdict(ats_jobs("ashby", ash))
         v2, h2 = route_verdict(ats_jobs("greenhouse", {"jobs": [{"title": "Staff Engineer", "location": {"name": "Bengaluru"}}]}))
-        v3, h3 = route_verdict(ats_jobs("lever", [{"text": "SDE Intern", "categories": {"location": "Bangalore"}, "hostedUrl": "l"}]))
+        v3, h3 = route_verdict(ats_jobs("lever", [{"text": "SDE Intern", "categories": {"location": "Bangalore"}, "hostedUrl": "l"}]),
+                               loc_rx="bengaluru|bangalore")  # user-given --loc is lower-case: must still match
         step("route: entry-level city posting -> APPLY-THEN-EMAIL; senior/other city/non-eng -> EMAIL",
              v1 == "APPLY-THEN-EMAIL" and [h[3] for h in h1] == ["u1"] and h1[0][2] == "₹15L – ₹30L"
              and v2 == "EMAIL" and not h2 and v3 == "APPLY-THEN-EMAIL" and ats_jobs("lever", None) == [],
